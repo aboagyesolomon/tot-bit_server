@@ -15,7 +15,7 @@ app.use((req, res, next) => {
 
 // Middleware
 app.use(express.json());
-const allowedOrigins = ['http://localhost:3000',"http://172.20.10.4:3000"];
+const allowedOrigins = ['http://localhost:3000', 'http://localhost:3001', 'http://127.0.0.1:3000', 'http://127.0.0.1:3001', "http://172.20.10.4:3000"];
 app.use(cors({
   origin: (origin, callback) => {
     if (!origin || allowedOrigins.includes(origin)) {
