@@ -7,7 +7,7 @@ const ENTITY_TABLE = {
   client: 'clients',
   invoice: 'invoices',
   creditor: 'creditors',
-  finance: 'transactions', 
+  finance: 'transactions',
   laboratory: 'laboratory',
 };
 
@@ -24,7 +24,6 @@ function hasPermission(userPerms, code) {
 function requiredPermission(entity, op) {
   return PERMISSION_MAP[entity]?.[op] || null;
 }
-
 
 const ALLOWED_FIELDS = {
   product: [
@@ -47,11 +46,11 @@ const ALLOWED_FIELDS = {
     'client_name', 'client_address', 'client_telephone', 'client_type'
   ],
   invoice: [
-    'client_name', 'invoice_number', 'issue_date', 'total_amount', 
+    'client_name', 'invoice_number', 'issue_date', 'total_amount',
     'amount_paid', 'balance', 'status'
   ],
   creditor: [
-    'creditor_name', 'creditor_phone', 'total_amount', 'amount_paid', 
+    'creditor_name', 'creditor_phone', 'total_amount', 'amount_paid',
     'balance', 'product', 'quantity', 'payment_method', 'description'
   ],
   finance: [
@@ -117,7 +116,6 @@ exports.registerClient = async (req, res) => {
   }
 };
 
-
 exports.pushChanges = async (req, res) => {
   const { client_id, changes } = req.body;
 
@@ -159,7 +157,11 @@ exports.pushChanges = async (req, res) => {
           conflicts.push({ uuid, reason: result.reason, server_row: result.server_row || null });
           await logChange(client_id, req.user.id, entity, uuid, op, 'conflict', result.reason);
         } else {
-          accepted.push({ uuid, server_version: result.server_version });
+          accepted.push({
+            uuid,
+            server_version: result.server_version,
+            server_id: result.server_id,
+          });
           await logChange(client_id, req.user.id, entity, uuid, op, 'accepted', null);
         }
       } catch (err) {
@@ -185,7 +187,6 @@ exports.pushChanges = async (req, res) => {
     res.status(500).json({ error: 'Internal Server Error' });
   }
 };
-
 
 exports.pushReceipt = async (req, res) => {
   const { client_id, uuid, op, receipt, client_updated_at } = req.body;
@@ -214,7 +215,7 @@ exports.pushReceipt = async (req, res) => {
         'SELECT 1 FROM sales WHERE serialNumber = $1 LIMIT 1',
         [receipt.serialNumber]
       );
-      
+
       if (existingSales.length) {
         console.log(`[Sync] Receipt ${receipt.serialNumber} already processed.`);
         await logChange(client_id, req.user.id, 'receipt', uuid, op, 'accepted', 'already_processed');
@@ -233,7 +234,6 @@ exports.pushReceipt = async (req, res) => {
     res.status(500).json({ message: 'Server error', detail: error.message });
   }
 };
-
 
 exports.pullChanges = async (req, res) => {
   const since = req.query.since || '1970-01-01 00:00:00';
@@ -262,8 +262,7 @@ exports.pullChanges = async (req, res) => {
       const { rows } = await pool.query('SELECT * FROM sales WHERE updated_at >= $1', [since]);
       sales = rows;
     }
-    
-    
+
     const usersRes = await pool.query('SELECT * FROM users WHERE updated_at >= $1', [since]);
     users = usersRes.rows;
 
@@ -304,7 +303,6 @@ exports.pullChanges = async (req, res) => {
   }
 };
 
-
 async function processReceipt(receipt, user) {
   const { selectedProducts, paymentMode, amountPaid, username, clientName, clientPhone, serialNumber } = receipt;
 
@@ -313,7 +311,7 @@ async function processReceipt(receipt, user) {
   }
 
   const client = await pool.connect();
-  
+
   try {
     await client.query('BEGIN');
 
@@ -361,14 +359,14 @@ async function processReceipt(receipt, user) {
       if (paymentMode !== 'credit') {
         const change_given = Number(amountPaid) - total_amount;
         const saleUuid = require('crypto').randomUUID();
-        
+
         await client.query(
-          `INSERT INTO sales 
+          `INSERT INTO sales
            (uuid, product_id, prod_name, quantity_sold, total_amount, amount_paid, change_given, payment_mode, user_id, username, profit, serialNumber)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
           [
-            saleUuid, product_id, product.prod_name, quantity, total_amount, 
-            amountPaid, change_given, paymentMode, finalUserId, 
+            saleUuid, product_id, product.prod_name, quantity, total_amount,
+            amountPaid, change_given, paymentMode, finalUserId,
             finalUsername, profit, serialNumber
           ]
         );
@@ -380,13 +378,13 @@ async function processReceipt(receipt, user) {
       for (const item of selectedProducts) {
         const { rows: p } = await client.query('SELECT sprice, cprice, prod_name FROM products WHERE id = $1', [item.product_id]);
         if (p.length > 0) {
-           productPrices.push({ price: p[0].sprice, quantity: item.quantity, prod_name: p[0].prod_name, product_id: item.product_id });
+          productPrices.push({ price: p[0].sprice, quantity: item.quantity, prod_name: p[0].prod_name, product_id: item.product_id });
         }
       }
 
       const totalAmount = productPrices.reduce((sum, { price, quantity }) => sum + (Number(price) * quantity), 0);
       const balance = totalAmount - Number(amountPaid);
-      
+
       const productsJson = JSON.stringify(productPrices.map(p => ({
         product_id: p.product_id,
         quantity: p.quantity,
@@ -418,7 +416,7 @@ async function applyChange(entity, op, uuid, data, client_updated_at) {
 
   if (op === 'create') {
     const { rows: existing } = await pool.query(
-      `SELECT server_version FROM ${table} WHERE uuid = $1 LIMIT 1`,
+      `SELECT id, server_version, updated_at FROM ${table} WHERE uuid = $1 LIMIT 1`,
       [uuid]
     );
     if (existing.length) {
@@ -429,12 +427,13 @@ async function applyChange(entity, op, uuid, data, client_updated_at) {
     const placeholders = cols.map((_, i) => `$${i + 2}`).join(', ');
     const values = cols.map(c => cleanSafe[c]);
 
-    await pool.query(
+    const { rows: inserted } = await pool.query(
       `INSERT INTO ${table} (uuid, ${cols.join(', ')}, updated_at, server_version)
-       VALUES ($1, ${placeholders}, NOW(), 1)`,
-      [uuid, ...values]
+       VALUES ($1, ${placeholders}, $${cols.length + 2}, 1)
+       RETURNING id`,
+      [uuid, ...values, client_updated_at || new Date().toISOString()]
     );
-    return { server_version: 1 };
+    return { server_version: 1, server_id: inserted[0]?.id };
   }
 
   if (op === 'update') {
@@ -443,7 +442,7 @@ async function applyChange(entity, op, uuid, data, client_updated_at) {
 
   if (op === 'delete') {
     const { rows } = await pool.query(
-      `SELECT server_version FROM ${table} WHERE uuid = $1 LIMIT 1`,
+      `SELECT id, server_version FROM ${table} WHERE uuid = $1 LIMIT 1`,
       [uuid]
     );
     if (!rows.length) return { conflict: true, reason: 'not_found' };
@@ -454,7 +453,7 @@ async function applyChange(entity, op, uuid, data, client_updated_at) {
        WHERE uuid = $1`,
       [uuid]
     );
-    return { server_version: rows[0].server_version + 1 };
+    return { server_version: rows[0].server_version + 1, server_id: rows[0].id };
   }
 
   throw new Error('Unknown op: ' + op);
@@ -465,7 +464,7 @@ async function applyUpdate(table, uuid, data, client_updated_at) {
   const cleanData = coerceNumerics(entity, data || {});
 
   const { rows } = await pool.query(
-    `SELECT updated_at, server_version FROM ${table} WHERE uuid = $1 LIMIT 1`,
+    `SELECT id, updated_at, server_version FROM ${table} WHERE uuid = $1 LIMIT 1`,
     [uuid]
   );
   if (!rows.length) return { conflict: true, reason: 'not_found' };
@@ -474,24 +473,28 @@ async function applyUpdate(table, uuid, data, client_updated_at) {
   const serverTime = new Date(server.updated_at).getTime();
   const clientTime = client_updated_at ? new Date(client_updated_at).getTime() : 0;
 
-  if (clientTime && serverTime > clientTime) {
+  // 5-second tolerance for clock skew
+  if (clientTime && serverTime > clientTime + 5000) {
     return { conflict: true, reason: 'server_newer', server_row: server };
   }
 
   const cols = Object.keys(cleanData);
-  if (!cols.length) return { server_version: server.server_version };
+  if (!cols.length) return { server_version: server.server_version, server_id: server.id };
 
   const setClause = cols.map((c, i) => `${c} = $${i + 1}`).join(', ');
   const values = cols.map(c => cleanData[c]);
 
+  // Use client's timestamp (not NOW()) so future edits don't immediately conflict
+  const newUpdatedAt = client_updated_at || new Date().toISOString();
+
   await pool.query(
     `UPDATE ${table}
-     SET ${setClause}, updated_at = NOW(), server_version = server_version + 1
-     WHERE uuid = $${cols.length + 1}`,
-    [...values, uuid]
+     SET ${setClause}, updated_at = $${cols.length + 1}, server_version = server_version + 1
+     WHERE uuid = $${cols.length + 2}`,
+    [...values, newUpdatedAt, uuid]
   );
 
-  return { server_version: server.server_version + 1 };
+  return { server_version: server.server_version + 1, server_id: server.id };
 }
 
 async function logChange(client_id, user_id, entity, uuid, op, status, note) {
