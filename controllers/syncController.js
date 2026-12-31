@@ -39,26 +39,12 @@ const ALLOWED_FIELDS = {
     'amount_paid', 'change_given', 'payment_mode', 'sale_date',
     'user_id', 'username', 'profit', 'serialNumber',
   ],
-  user: [
-    'username', 'password', 'email', 'user_type', 'permissions'
-  ],
-  client: [
-    'client_name', 'client_address', 'client_telephone', 'client_type'
-  ],
-  invoice: [
-    'client_name', 'invoice_number', 'issue_date', 'total_amount',
-    'amount_paid', 'balance', 'status'
-  ],
-  creditor: [
-    'creditor_name', 'creditor_phone', 'total_amount', 'amount_paid',
-    'balance', 'product', 'quantity', 'payment_method', 'description'
-  ],
-  finance: [
-    'type', 'description', 'amount', 'payment_method', 'purpose'
-  ],
-  laboratory: [
-    'client_name', 'lab_types', 'client_telephone', 'test_result', 'remarks'
-  ]
+  user: ['username', 'password', 'email', 'user_type', 'permissions'],
+  client: ['client_name', 'client_address', 'client_telephone', 'client_type'],
+  invoice: ['client_name', 'invoice_number', 'issue_date', 'total_amount', 'amount_paid', 'balance', 'status'],
+  creditor: ['creditor_name', 'creditor_phone', 'total_amount', 'amount_paid', 'balance', 'product', 'quantity', 'payment_method', 'description'],
+  finance: ['type', 'description', 'amount', 'payment_method', 'purpose'],
+  laboratory: ['client_name', 'lab_types', 'client_telephone', 'test_result', 'remarks'],
 };
 
 function pickAllowed(entity, data) {
@@ -70,22 +56,17 @@ function pickAllowed(entity, data) {
   return out;
 }
 
-// All numeric price/quantity columns stored as INTEGER on the DB
 const INTEGER_COLUMNS = {
   product: [
     'quantity', 'min_quantity', 'unit_per_quantity',
     'cprice', 'sprice', 'mark_up', 'final_price',
     'total_amount', 'amount_paid', 'profit_amount',
-    'unit_price', 'profit_per_unit',
-    'tax', 'discount',
+    'unit_price', 'profit_per_unit', 'tax', 'discount',
   ],
-  sale: [
-    'product_id', 'quantity_sold', 'total_amount', 'amount_paid',
-    'change_given', 'user_id', 'profit',
-  ],
-  invoice: ['total_amount', 'amount_paid', 'balance'],
-  creditor: ['total_amount', 'amount_paid', 'balance', 'quantity'],
-  finance: ['amount'],
+  sale: ['product_id', 'quantity_sold', 'user_id'],
+  invoice: [],
+  creditor: ['quantity'],
+  finance: [],
 };
 
 function coerceNumerics(entity, obj) {
@@ -96,7 +77,6 @@ function coerceNumerics(entity, obj) {
       out[k] = null;
     } else {
       const n = Number(out[k]);
-      // Postgres INTEGER rejects "39.00" -> truncate to whole number
       out[k] = Number.isFinite(n) ? Math.trunc(n) : null;
     }
   }
@@ -106,7 +86,6 @@ function coerceNumerics(entity, obj) {
 exports.registerClient = async (req, res) => {
   const { client_id, device_name, device_info } = req.body;
   if (!client_id) return res.status(400).json({ message: 'client_id required' });
-
   try {
     await pool.query(
       `INSERT INTO sync_clients (client_id, user_id, device_name, device_info, last_seen_at)
@@ -127,11 +106,9 @@ exports.registerClient = async (req, res) => {
 
 exports.pushChanges = async (req, res) => {
   const { client_id, changes } = req.body;
-
   if (!client_id || !Array.isArray(changes)) {
     return res.status(400).json({ message: 'client_id and changes[] required' });
   }
-
   try {
     const { rows: clientRows } = await pool.query(
       'SELECT 1 FROM sync_clients WHERE client_id = $1 AND user_id = $2 LIMIT 1',
@@ -147,7 +124,6 @@ exports.pushChanges = async (req, res) => {
 
     for (const change of changes) {
       const { entity, op, uuid, data, client_updated_at } = change;
-
       if (!ENTITY_TABLE[entity]) {
         rejected.push({ uuid, reason: 'unknown_entity' });
         continue;
@@ -198,12 +174,10 @@ exports.pushChanges = async (req, res) => {
 };
 
 exports.pushReceipt = async (req, res) => {
-  const { client_id, uuid, op, receipt, client_updated_at } = req.body;
-
+  const { client_id, uuid, op, receipt } = req.body;
   if (!client_id || !uuid || !receipt) {
     return res.status(400).json({ message: 'Missing required fields' });
   }
-
   try {
     const { rows: clientRows } = await pool.query(
       'SELECT 1 FROM sync_clients WHERE client_id = $1 AND user_id = $2 LIMIT 1',
@@ -212,11 +186,8 @@ exports.pushReceipt = async (req, res) => {
     if (!clientRows.length) {
       return res.status(403).json({ message: 'Unknown client for this user' });
     }
-
     if (!hasPermission(req.user.permissions, '2.3')) {
-      return res.json({
-        rejected: { reason: 'forbidden', missing: '2.3' }
-      });
+      return res.json({ rejected: { reason: 'forbidden', missing: '2.3' } });
     }
 
     if (receipt.serialNumber) {
@@ -224,7 +195,6 @@ exports.pushReceipt = async (req, res) => {
         'SELECT 1 FROM sales WHERE serialNumber = $1 LIMIT 1',
         [receipt.serialNumber]
       );
-
       if (existingSales.length) {
         console.log(`[Sync] Receipt ${receipt.serialNumber} already processed.`);
         await logChange(client_id, req.user.id, 'receipt', uuid, op, 'accepted', 'already_processed');
@@ -233,10 +203,8 @@ exports.pushReceipt = async (req, res) => {
     }
 
     await processReceipt(receipt, req.user);
-
     await logChange(client_id, req.user.id, 'receipt', uuid, op, 'accepted', null);
     res.json({ accepted: true });
-
   } catch (error) {
     console.error('pushReceipt error:', error);
     await logChange(client_id, req.user.id, 'receipt', uuid, op, 'error', error.message);
@@ -247,10 +215,7 @@ exports.pushReceipt = async (req, res) => {
 exports.pullChanges = async (req, res) => {
   const since = req.query.since || '1970-01-01 00:00:00';
   const client_id = req.query.client_id;
-
-  if (!client_id) {
-    return res.status(400).json({ message: 'client_id required' });
-  }
+  if (!client_id) return res.status(400).json({ message: 'client_id required' });
 
   try {
     const { rows: clientRows } = await pool.query(
@@ -265,36 +230,27 @@ exports.pullChanges = async (req, res) => {
 
     if (hasPermission(req.user.permissions, '3.3')) {
       const { rows } = await pool.query('SELECT * FROM products WHERE updated_at >= $1', [since]);
-      // Ensure every product has both id and a non-null uuid so older clients
-      // don't skip it on pull (if (!p.uuid) continue)
       products = rows.map(r => ({
         ...r,
-        id: r.id,
         uuid: r.uuid || `server-${r.id}`,
+        id: r.id,
       }));
     }
     if (hasPermission(req.user.permissions, '2.3')) {
       const { rows } = await pool.query('SELECT * FROM sales WHERE updated_at >= $1', [since]);
-      sales = rows;
+      sales = rows.map(r => ({
+        ...r,
+        uuid: r.uuid || `sale-${r.id}`,
+        id: r.id,
+      }));
     }
 
-    const usersRes = await pool.query('SELECT * FROM users WHERE updated_at >= $1', [since]);
-    users = usersRes.rows;
-
-    const clientsRes = await pool.query('SELECT * FROM clients WHERE updated_at >= $1', [since]);
-    clients = clientsRes.rows;
-
-    const invoicesRes = await pool.query('SELECT * FROM invoices WHERE updated_at >= $1', [since]);
-    invoices = invoicesRes.rows;
-
-    const creditorsRes = await pool.query('SELECT * FROM creditors WHERE updated_at >= $1', [since]);
-    creditors = creditorsRes.rows;
-
-    const financesRes = await pool.query('SELECT * FROM transactions WHERE updated_at >= $1', [since]);
-    finances = financesRes.rows;
-
-    const laboratoryRes = await pool.query('SELECT * FROM laboratory WHERE updated_at >= $1', [since]);
-    laboratory = laboratoryRes.rows;
+    users = (await pool.query('SELECT * FROM users WHERE updated_at >= $1', [since])).rows;
+    clients = (await pool.query('SELECT * FROM clients WHERE updated_at >= $1', [since])).rows;
+    invoices = (await pool.query('SELECT * FROM invoices WHERE updated_at >= $1', [since])).rows;
+    creditors = (await pool.query('SELECT * FROM creditors WHERE updated_at >= $1', [since])).rows;
+    finances = (await pool.query('SELECT * FROM transactions WHERE updated_at >= $1', [since])).rows;
+    laboratory = (await pool.query('SELECT * FROM laboratory WHERE updated_at >= $1', [since])).rows;
 
     await pool.query(
       'UPDATE sync_clients SET last_pull_at = NOW(), last_seen_at = NOW() WHERE client_id = $1',
@@ -320,19 +276,16 @@ exports.pullChanges = async (req, res) => {
 
 async function processReceipt(receipt, user) {
   const { selectedProducts, paymentMode, amountPaid, username, clientName, clientPhone, serialNumber } = receipt;
-
   if (!selectedProducts || !selectedProducts.length) {
     throw new Error('No products in receipt');
   }
 
   const client = await pool.connect();
-
   try {
     await client.query('BEGIN');
 
     let finalUserId = user.id;
     let finalUsername = username || user.username;
-
     const { rows: userResult } = await client.query(
       'SELECT id, username FROM users WHERE username = $1',
       [finalUsername]
@@ -344,19 +297,16 @@ async function processReceipt(receipt, user) {
 
     for (const item of selectedProducts) {
       const { product_id, quantity } = item;
-
       const { rows: productResult } = await client.query(
         'SELECT id, prod_name, sprice, cprice, quantity FROM products WHERE id = $1 FOR UPDATE',
         [product_id]
       );
-
       if (productResult.length === 0) {
         throw new Error(`Product with id ${product_id} not found`);
       }
 
       const product = productResult[0];
       const availableQuantity = Number(product.quantity);
-
       if (availableQuantity < quantity) {
         throw new Error(`Insufficient stock for product: ${product.prod_name}`);
       }
@@ -367,18 +317,17 @@ async function processReceipt(receipt, user) {
       const profit = (sprice - cprice) * quantity;
 
       await client.query(
-        'UPDATE products SET quantity = quantity - $1 WHERE id = $2',
+        'UPDATE products SET quantity = quantity - $1, updated_at = NOW() WHERE id = $2',
         [quantity, product_id]
       );
 
       if (paymentMode !== 'credit') {
         const change_given = Number(amountPaid) - total_amount;
         const saleUuid = require('crypto').randomUUID();
-
         await client.query(
           `INSERT INTO sales
-           (uuid, product_id, prod_name, quantity_sold, total_amount, amount_paid, change_given, payment_mode, user_id, username, profit, serialNumber)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+           (uuid, product_id, prod_name, quantity_sold, total_amount, amount_paid, change_given, payment_mode, user_id, username, profit, serialNumber, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())`,
           [
             saleUuid, product_id, product.prod_name, quantity, total_amount,
             amountPaid, change_given, paymentMode, finalUserId,
@@ -391,21 +340,26 @@ async function processReceipt(receipt, user) {
     if (paymentMode === 'credit') {
       const productPrices = [];
       for (const item of selectedProducts) {
-        const { rows: p } = await client.query('SELECT sprice, cprice, prod_name FROM products WHERE id = $1', [item.product_id]);
+        const { rows: p } = await client.query(
+          'SELECT sprice, cprice, prod_name FROM products WHERE id = $1',
+          [item.product_id]
+        );
         if (p.length > 0) {
-          productPrices.push({ price: p[0].sprice, quantity: item.quantity, prod_name: p[0].prod_name, product_id: item.product_id });
+          productPrices.push({
+            price: p[0].sprice,
+            quantity: item.quantity,
+            prod_name: p[0].prod_name,
+            product_id: item.product_id
+          });
         }
       }
-
       const totalAmount = productPrices.reduce((sum, { price, quantity }) => sum + (Number(price) * quantity), 0);
       const balance = totalAmount - Number(amountPaid);
-
       const productsJson = JSON.stringify(productPrices.map(p => ({
         product_id: p.product_id,
         quantity: p.quantity,
         prod_name: p.prod_name
       })));
-
       await client.query(
         `INSERT INTO credit_sales (client_name, client_phone, total_amount, amount_paid, balance, products)
          VALUES ($1, $2, $3, $4, $5, $6)`,
@@ -415,7 +369,6 @@ async function processReceipt(receipt, user) {
 
     await client.query('COMMIT');
     console.log(`[Sync] Receipt ${serialNumber} processed successfully`);
-
   } catch (error) {
     await client.query('ROLLBACK');
     throw error;
@@ -431,7 +384,7 @@ async function applyChange(entity, op, uuid, data, client_updated_at) {
 
   if (op === 'create') {
     const { rows: existing } = await pool.query(
-      `SELECT id, server_version, updated_at FROM ${table} WHERE uuid = $1 LIMIT 1`,
+      `SELECT id, server_version FROM ${table} WHERE uuid = $1 LIMIT 1`,
       [uuid]
     );
     if (existing.length) {
@@ -442,7 +395,6 @@ async function applyChange(entity, op, uuid, data, client_updated_at) {
     const placeholders = cols.map((_, i) => `$${i + 2}`).join(', ');
     const values = cols.map(c => cleanSafe[c]);
 
-    // Use NOW() so other clients' incremental pull (since last_pull_at) picks it up
     const { rows: inserted } = await pool.query(
       `INSERT INTO ${table} (uuid, ${cols.join(', ')}, updated_at, server_version)
        VALUES ($1, ${placeholders}, NOW(), 1)
@@ -489,7 +441,6 @@ async function applyUpdate(table, uuid, data, client_updated_at) {
   const serverTime = new Date(server.updated_at).getTime();
   const clientTime = client_updated_at ? new Date(client_updated_at).getTime() : 0;
 
-  // 5-second tolerance for clock skew
   if (clientTime && serverTime > clientTime + 5000) {
     return { conflict: true, reason: 'server_newer', server_row: server };
   }
@@ -500,7 +451,6 @@ async function applyUpdate(table, uuid, data, client_updated_at) {
   const setClause = cols.map((c, i) => `${c} = $${i + 1}`).join(', ');
   const values = cols.map(c => cleanData[c]);
 
-  // Use NOW() so other clients pull the updated row on their next 30s poll
   await pool.query(
     `UPDATE ${table}
      SET ${setClause}, updated_at = NOW(), server_version = server_version + 1
