@@ -70,11 +70,14 @@ function pickAllowed(entity, data) {
   return out;
 }
 
-const NUMERIC_COLUMNS = {
+// All numeric price/quantity columns stored as INTEGER on the DB
+const INTEGER_COLUMNS = {
   product: [
-    'quantity', 'min_quantity', 'tax', 'discount', 'cprice', 'sprice',
-    'mark_up', 'final_price', 'total_amount', 'amount_paid',
-    'profit_amount', 'unit_per_quantity', 'unit_price', 'profit_per_unit',
+    'quantity', 'min_quantity', 'unit_per_quantity',
+    'cprice', 'sprice', 'mark_up', 'final_price',
+    'total_amount', 'amount_paid', 'profit_amount',
+    'unit_price', 'profit_per_unit',
+    'tax', 'discount',
   ],
   sale: [
     'product_id', 'quantity_sold', 'total_amount', 'amount_paid',
@@ -86,10 +89,16 @@ const NUMERIC_COLUMNS = {
 };
 
 function coerceNumerics(entity, obj) {
-  const cols = NUMERIC_COLUMNS[entity] || [];
+  const cols = INTEGER_COLUMNS[entity] || [];
   const out = { ...obj };
   for (const k of cols) {
-    if (out[k] === '' || out[k] === undefined) out[k] = null;
+    if (out[k] === '' || out[k] === undefined || out[k] === null) {
+      out[k] = null;
+    } else {
+      const n = Number(out[k]);
+      // Postgres INTEGER rejects "39.00" -> truncate to whole number
+      out[k] = Number.isFinite(n) ? Math.trunc(n) : null;
+    }
   }
   return out;
 }
@@ -256,7 +265,13 @@ exports.pullChanges = async (req, res) => {
 
     if (hasPermission(req.user.permissions, '3.3')) {
       const { rows } = await pool.query('SELECT * FROM products WHERE updated_at >= $1', [since]);
-      products = rows;
+      // Ensure every product has both id and a non-null uuid so older clients
+      // don't skip it on pull (if (!p.uuid) continue)
+      products = rows.map(r => ({
+        ...r,
+        id: r.id,
+        uuid: r.uuid || `server-${r.id}`,
+      }));
     }
     if (hasPermission(req.user.permissions, '2.3')) {
       const { rows } = await pool.query('SELECT * FROM sales WHERE updated_at >= $1', [since]);
@@ -427,11 +442,12 @@ async function applyChange(entity, op, uuid, data, client_updated_at) {
     const placeholders = cols.map((_, i) => `$${i + 2}`).join(', ');
     const values = cols.map(c => cleanSafe[c]);
 
+    // Use NOW() so other clients' incremental pull (since last_pull_at) picks it up
     const { rows: inserted } = await pool.query(
       `INSERT INTO ${table} (uuid, ${cols.join(', ')}, updated_at, server_version)
-       VALUES ($1, ${placeholders}, $${cols.length + 2}, 1)
+       VALUES ($1, ${placeholders}, NOW(), 1)
        RETURNING id`,
-      [uuid, ...values, client_updated_at || new Date().toISOString()]
+      [uuid, ...values]
     );
     return { server_version: 1, server_id: inserted[0]?.id };
   }
@@ -484,14 +500,12 @@ async function applyUpdate(table, uuid, data, client_updated_at) {
   const setClause = cols.map((c, i) => `${c} = $${i + 1}`).join(', ');
   const values = cols.map(c => cleanData[c]);
 
-  // Use client's timestamp (not NOW()) so future edits don't immediately conflict
-  const newUpdatedAt = client_updated_at || new Date().toISOString();
-
+  // Use NOW() so other clients pull the updated row on their next 30s poll
   await pool.query(
     `UPDATE ${table}
-     SET ${setClause}, updated_at = $${cols.length + 1}, server_version = server_version + 1
-     WHERE uuid = $${cols.length + 2}`,
-    [...values, newUpdatedAt, uuid]
+     SET ${setClause}, updated_at = NOW(), server_version = server_version + 1
+     WHERE uuid = $${cols.length + 1}`,
+    [...values, uuid]
   );
 
   return { server_version: server.server_version + 1, server_id: server.id };
